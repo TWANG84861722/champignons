@@ -230,6 +230,7 @@ a.btn{text-decoration:none}
 code,.code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.86em;background:var(--accent-soft);border-radius:6px;padding:1px 5px;word-break:break-word}
 pre.code{display:block;white-space:pre-wrap;padding:10px 12px;margin:10px 0 0;font-size:14px;line-height:1.45;font-weight:400;overflow-x:auto}
 .qimg{display:block;width:100%;max-height:40vh;object-fit:cover;border-radius:16px;border:2px solid var(--line);margin:0 0 12px}
+.qimg.fig,.lthumb.fig{object-fit:contain;background:#fff}.qimg.fig{max-height:55vh}
 .lthumb{float:right;width:76px;height:76px;object-fit:cover;border-radius:10px;margin:0 0 6px 10px}
 .oimg{display:block;height:88px;max-width:100%;margin:0 auto}
 </style>
@@ -259,7 +260,7 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 const rich=s=>esc(s).replace(/```\n?([\s\S]*?)```/g,(m,c)=>`<pre class="code">${c.replace(/\n$/,'')}</pre>`).replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\[\[img:([\w-]+)\]\]/g,(m,k)=>`<img class="oimg" src="${imgSrc(k)}" alt="">`);   // [[img:clé]] : une image dans une question ou une réponse
 // 题目照片（q.img）：嵌在页面里的 <script type="application/json" id="imgs">（只有蘑菇题库有）
 let IMGS=null;const imgSrc=k=>{if(!IMGS){try{IMGS=JSON.parse(document.getElementById('imgs').textContent)}catch(e){IMGS={}}}return IMGS[k]||''};
-const qimg=(q,cls)=>q.img&&imgSrc(q.img)?`<img class="${cls}" src="${imgSrc(q.img)}" alt="">`:'';
+const qimg=(q,cls)=>{const u=q.img&&imgSrc(q.img);return u?`<img class="${cls}${/^data:image\/svg/.test(u)?' fig':''}" src="${u}" alt="">`:''};   // fig : figure dessinée, toujours affichée en entier
 const dstr=(off=0)=>{const d=new Date();d.setDate(d.getDate()+off);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const IC={
  flame:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c.6 3.2-1 5-2.6 6.8C7.8 10.6 6 12.5 6 15.3 6 19 8.7 22 12 22s6-3 6-6.7c0-2.6-1.2-4.3-2.4-5.6-.2 1.4-.9 2.5-2 3 .7-3.9-.5-8.2-1.6-10.7z"/></svg>',
@@ -278,7 +279,7 @@ const IC={
 
 /* ============ 状态（本机 + Claude 账号同步） ============ */
 const KEY='champignons-v1';
-const def=()=>({done:{},xp:0,streak:0,last:null,miss:{},known:{},exams:[],unlockAll:false,days:{},ts:0,lastBackup:0,snooze:0});
+const def=()=>({done:{},xp:0,streak:0,last:null,miss:{},rev:{},known:{},exams:[],unlockAll:false,days:{},ts:0,lastBackup:0,snooze:0});
 function clean(s){
   if(!s||typeof s!=='object'||Array.isArray(s))return def();
   const obj=v=>v&&typeof v==='object'&&!Array.isArray(v)?v:{};
@@ -289,6 +290,7 @@ function clean(s){
     last:typeof s.last==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s.last)?s.last:null,
     miss:pick(s.miss,(v,k)=>Q[k]&&typeof v==='number'&&v>0),
     known:pick(s.known,(v,k)=>Q[k]&&v===true),
+    rev:pick(s.rev,(v,k)=>Q[k]&&v&&typeof v.due==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v.due)&&[0,1,2].includes(v.s)),
     exams:(Array.isArray(s.exams)?s.exams:[]).filter(e=>e&&typeof e.d==='string'&&typeof e.s==='number').slice(-30).map(e=>({d:e.d,s:e.s})),
     unlockAll:s.unlockAll===true,
     days:pick(s.days,v=>typeof v==='number'&&isFinite(v)&&v>=0),
@@ -301,6 +303,17 @@ try{const s=JSON.parse(localStorage.getItem(KEY));if(s)S=clean(s);}catch(e){}
 function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
 function save(){S.ts=Date.now();saveLocal();queuePush()}
 function streakNow(){return (S.last===dstr()||S.last===dstr(-1))?S.streak:0}
+// 错题间隔复习：做错那天算第 1 天，第 2、4、7 天各复习一次；三轮都答对就移出错题本，复习时答错就从头开始
+const REV_GAP=[1,2,3];
+function revFail(id){S.rev[id]={s:0,due:dstr(REV_GAP[0])}}
+function revPass(id){const r=S.rev[id];if(!r)return;if(r.s>=2){delete S.rev[id];delete S.miss[id]}else S.rev[id]={s:r.s+1,due:dstr(REV_GAP[r.s+1])}}
+function revDue(){const t=dstr();return Object.keys(S.rev).filter(id=>Q[id]&&S.rev[id].due<=t).sort((a,b)=>S.rev[a].due<S.rev[b].due?-1:1)}
+function revSeed(){for(const id of Object.keys(S.miss))if(Q[id]&&!S.rev[id])S.rev[id]={s:0,due:dstr()}}   // 以前的错题：今天就复习
+function revWhen(id){const r=S.rev[id];if(!r)return'';const t=dstr(),d=r.due;const lab=d<=t?'aujourd’hui':d===dstr(1)?'demain':'le '+d.slice(8)+'/'+d.slice(5,7);return `Prochaine révision : ${lab} · étape ${r.s+1}/3`}
+function revCard(){
+  const due=revDue().length,tom=Object.values(S.rev).filter(r=>r.due===dstr(1)).length;
+  if(!due&&!tom)return'';
+  return `<div class="card" style="margin-top:16px;border-color:var(--accent);display:grid;gap:10px"><b style="font-family:var(--display)">${due?`📅 Révisions du jour : ${due} question${due>1?'s':''}`:'📅 Rien à réviser aujourd’hui'}</b><p class="note" style="margin:0">Chaque erreur revient le 2e, le 4e et le 7e jour. Réussie trois fois, elle quitte les « Erreurs ». Une révision se fait en tours : les questions ratées reviennent au tour suivant, jusqu’à zéro faute.${tom?` Demain : ${tom} question${tom>1?'s':''}.`:''}</p>${due?`<button class="btn wide" id="revStart">${IC.redo}Commencer la révision</button>`:''}</div>`}
 
 let SYNC={ref:null,state:'local',timer:null};
 function merge(a,b){
@@ -318,7 +331,7 @@ function merge(a,b){
   const sa=[a.last||'',a.streak],sb=[b.last||'',b.streak];
   const s=sa[0]>sb[0]?sa:sb[0]>sa[0]?sb:[sa[0],Math.max(sa[1],sb[1])];
   m.last=s[0]||null;m.streak=s[1];
-  m.miss=Object.assign({},newer.miss);m.unlockAll=newer.unlockAll;
+  m.miss=Object.assign({},newer.miss);m.rev=Object.assign({},newer.rev);m.unlockAll=newer.unlockAll;
   m.resetAt=Math.max(a.resetAt||0,b.resetAt||0)||undefined;
   m.ts=Math.max(a.ts||0,b.ts||0);
   m.lastBackup=Math.max(a.lastBackup,b.lastBackup);m.snooze=Math.max(a.snooze,b.snooze);
@@ -623,7 +636,7 @@ function renderLearn(){
   let h=topBar()+(STATS_ON?``:'')+`<div class="mastery">
     <div class="mrow"><b>Questions maîtrisées</b><span>${k} / ${total}</span></div><div class="bar"><i style="width:${k/total*100}%"></i></div>
     <div class="mrow"><b>Objectif du jour</b><span>${Math.min(today,DAILY)} / ${DAILY} XP</span></div><div class="bar"><i style="width:${Math.min(100,today/DAILY*100)}%;background:var(--gold)"></i></div>
-  </div>${backupBanner()}`;
+  </div>${revCard()}${backupBanner()}`;
   let gi=0;
   DATA.forEach((th,ti)=>{
     const pct=Math.round(knownIn(ti)/th.q.length*100);
@@ -662,12 +675,12 @@ function renderExamTab(){
 
 function renderMiss(){
   const ids=Object.keys(S.miss).filter(id=>Q[id]);
-  let h=`<div class="page"><h1>Erreurs</h1><p class="lead">Les questions ratées arrivent ici. Elles partent quand tu y réponds juste.</p>`;
+  let h=`<div class="page"><h1>Erreurs</h1><p class="lead">Les questions ratées arrivent ici. Elles reviennent le 2e, le 4e et le 7e jour ; réussies trois fois, elles partent.</p>`;
   if(!ids.length)return h+`<div class="card empty">Aucune erreur pour l’instant. Continue !</div></div>`;
-  h+=`<button class="btn wide" id="practiceMiss">${IC.redo}Revoir mes erreurs (${Math.min(ids.length,10)} questions)</button><div class="list">`;
+  h+=revCard()+`<button class="btn wide" id="practiceMiss" style="margin-top:12px">${IC.redo}Revoir mes erreurs (${Math.min(ids.length,10)} questions)</button><div class="list">`;
   ids.sort((a,b)=>S.miss[b]-S.miss[a]).forEach(id=>{const q=Q[id];
     h+=`<div class="card miss"><div class="m-top"><span>${THEME_SHORT[q.ti]}</span><span>${S.miss[id]} erreur${S.miss[id]>1?'s':''}</span></div>
-      ${qimg(q,'lthumb')}<div class="m-q" lang="fr">${rich(q.q)}</div><div class="m-a" lang="fr">${rich(q.o[0])}</div></div>`;});
+      ${qimg(q,'lthumb')}<div class="m-q" lang="fr">${rich(q.q)}</div><div class="m-a" lang="fr">${rich(q.o[0])}</div>${S.rev[id]?`<p class="note" style="margin:8px 0 0">${revWhen(id)}</p>`:''}</div>`;});
   return h+'</div></div>';
 }
 
@@ -776,6 +789,7 @@ function showCrash(err){
    <p class="note" style="margin:0">Seule la progression enregistrée sur cet appareil sera effacée.</p></div></div></div><div id="layer"></div>`;
 }
 function renderAppRaw(){
+  revSeed();
   const n=Object.keys(S.miss).length;
   const body=tab==='learn'?renderLearn():tab==='listen'?renderListen():tab==='exam'?renderExamTab():tab==='miss'?renderMiss():renderMe();
   const t=(k,ic,lab,extra='')=>`<button class="tab" data-tab="${k}" ${tab===k?'aria-current="page"':''}>${ic}${lab}${extra}</button>`;
@@ -867,6 +881,11 @@ function startLesson(o){
 }
 function closeLesson(fromBack){if(!fromBack)popLessonState();stopAudio();if(L&&L.tick)clearInterval(L.tick);L=null;document.body.style.overflow='';if(canSpeak)try{speechSynthesis.cancel()}catch(e){};renderApp()}
 function next(){
+  if(!L.queue.length&&L.rev&&L.redo&&L.redo.length){   // révision par tours : les questions ratées reviennent au tour suivant, jusqu'à zéro faute
+    stopAudio();const n=L.redo.length;L.round=(L.round||1)+1;L.queue=shuffle(L.redo);L.redo=[];L.total+=n;L.cur=null;L.checked=true;
+    shell(`<div class="result" style="display:grid;gap:12px;justify-items:center;text-align:center;padding-top:24px"><div style="color:var(--accent);width:72px;height:72px">${IC.redo.replace('<svg','<svg width="72" height="72"')}</div><h2 style="margin:0">Tour ${L.round}</h2><p style="margin:0;color:var(--muted)">${n} question${n>1?'s':''} ratée${n>1?'s':''} au tour précédent : on recommence jusqu’à zéro faute.</p></div>`,
+      `<div class="lfin"><button class="btn wide" id="cont">Commencer le tour ${L.round}</button></div>`);
+    $('#cont').focus({preventScroll:true});return}
   if(!L.queue.length)return L.mode==='exam'?finishExam():finish();
   stopAudio();
   L.cur=L.queue.shift();L.sel=null;L.checked=false;L.mm=0;
@@ -919,6 +938,7 @@ document.addEventListener('click',ev=>{
     if(t.id==='remindCopy'){tab='me';renderApp();window.scrollTo&&window.scrollTo(0,document.body.scrollHeight);backupClick({id:'copyCode',dataset:{}});return}
     if(t.dataset.tab){tab=t.dataset.tab;renderApp();window.scrollTo(0,0);return}
     if(t.dataset.node){const id=t.dataset.node;if(!unlocked(id))return;prepareAudio({mode:id.endsWith('r')?'review':'lesson',node:id,items:lessonItems(id)});return}
+    if(t.id==='revStart'){const ids=shuffle(revDue());prepareAudio({mode:'miss',rev:true,items:ids.map(id=>({t:'qcm',id}))});return}
     if(t.id==='practiceMiss'){const ids=shuffle(Object.keys(S.miss).filter(id=>Q[id])).slice(0,10);prepareAudio({mode:'miss',items:ids.map(id=>({t:'qcm',id}))});return}
     if(t.id==='startExam'){const items=[];EXAM_MIX.forEach((n,ti)=>shuffle(DATA[ti].q.map(q=>q.id)).slice(0,n).forEach(id=>items.push({t:'qcm',id})));prepareAudio({mode:'exam',items:shuffle(items)});return}
     if(t.id==='ansSw'){setAutoAns(!AUTOANS);renderApp();return}
@@ -963,8 +983,8 @@ function check(){
   if(it.t==='match'){ok=true;L.right++;if(!L.mm)L.first++}
   else{
     ok=L.sel===0;const q=Q[it.id];
-    if(ok){L.right++;if(!L.wrong.has(it.id))L.first++;S.known[it.id]=true;if(L.mode==='miss')delete S.miss[it.id]}
-    else{L.wrong.add(it.id);S.miss[it.id]=(S.miss[it.id]||0)+1;L.queue.push(it)}
+    if(ok){L.right++;if(!L.wrong.has(it.id))L.first++;S.known[it.id]=true;if(L.rev&&!L.wrong.has(it.id))revPass(it.id)}
+    else{L.wrong.add(it.id);S.miss[it.id]=(S.miss[it.id]||0)+1;revFail(it.id);if(L.rev)(L.redo=L.redo||[]).push(it);else L.queue.push(it)}
     document.querySelectorAll('.opt').forEach(b=>{b.disabled=true;const oi=+b.dataset.opt;if(oi===0)b.classList.add('right');else if(oi===L.sel&&!ok)b.classList.add('wrong')});
     
   }
@@ -1014,7 +1034,7 @@ function finishExam(){
   if(L.tick)clearInterval(L.tick);
   const score=L.answers.filter(a=>a.pick===0).length, pass=score>=PASS;
   const wrong=L.answers.filter(a=>a.pick!==0);
-  L.answers.forEach(a=>{if(a.pick===0)S.known[a.id]=true;else S.miss[a.id]=(S.miss[a.id]||0)+1});
+  L.answers.forEach(a=>{if(a.pick===0)S.known[a.id]=true;else{S.miss[a.id]=(S.miss[a.id]||0)+1;revFail(a.id)}});
   S.exams.push({d:dstr(),s:score});S.exams=S.exams.slice(-30);
   award(20);save();
   track('exam-done','Examen blanc terminé');track(pass?'exam-pass':'exam-fail',pass?'Examen blanc réussi':'Examen blanc échoué');
@@ -1038,7 +1058,7 @@ function finishExam(){
 /* ============ 反馈问题：GitHub Issue / 邮件 / 复制发微信 ============ */
 const REPO='https://github.com/TWANG84861722/champignons';
 const MAIL=['twang8496','gmail.com'].join('@');   // 运行时拼出，减少被抓取
-const BUILD='2026-10-24 11:05 champ';
+const BUILD='2026-12-15 20:55 champ';
 const FB_TYPES=['Audio mal prononcé','Réponse fausse','Explication erronée','Bug','Suggestion','Autre'];
 let FB=null;
 function openFeedback(qid){FB={qid:qid||null,type:qid?'Audio mal prononcé':'Bug',text:''};drawFeedback()}
